@@ -17,6 +17,7 @@ significa que todos los módulos estén implementados.
 - [Modo guiado y desarrollador](docs/historial/MODOS_USO_A.md): experiencia por cuenta, recorrido sin JSON manual y alcance de validación.
 - [Estructura y organización](docs/historial/ESTRUCTURA.md): dónde va cada archivo y movimientos realizados.
 - [Reglas del repositorio](AGENTS.md).
+- [Desplegar](docs/DESPLIEGUE.md): web y API en Render gratis (`render.yaml`), trabajador gVisor en el PC.
 
 ## Instalación y ejecución local
 

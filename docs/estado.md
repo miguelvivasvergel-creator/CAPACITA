@@ -4,6 +4,21 @@ Actualizado: 16/11/2026. Reportes anteriores en [historial](historial/README.md)
 
 ## Reanudación inmediata
 
+### Fahida — 30/11/2026: listo para desplegar (híbrido gratis), SIN desplegar todavía
+Elegido con Fahida: web y API en Render gratis; trabajador gVisor y bot de Telegram siguen en su PC
+(lee la cola de Supabase, no recibe tráfico de internet). Guía paso a paso: [DESPLIEGUE.md](DESPLIEGUE.md).
+- `render.yaml`: `capacita-api` (Python 3.12.9, uvicorn con proxy-headers, salud `/api/health`) y
+  `capacita-web` (estático, `dist/`, cabeceras de seguridad). Secretos con `sync: false`, nunca en Git.
+- Arreglo de raíz: `ALLOWED_ORIGINS` con comas impedía arrancar la API (solo aceptaba JSON, aunque el
+  ejemplo decía comas) y una URL con barra final nunca coincidía. Ahora acepta ambas y normaliza.
+- Registro: `emailRedirectTo` = origen actual, para que el correo de confirmación no vuelva a localhost.
+- `iniciar-demo.ps1 -SoloTrabajador`: solo sandbox + trabajador. `backend/.env.example` con las
+  variables del trabajador, `FRONTEND_URL`, `GOOGLE_REDIRECT_URI` y `PUBLICATIONS_ENABLED`.
+Validación: `requirements.txt` en entorno limpio → API importa, salud 200, 51 rutas, CORS OK.
+**Pendiente (cuenta de Fahida):** crear el Blueprint, Site URL/Redirect URLs en Supabase y callback
+en Google Cloud. Las herramientas solo corren con el PC encendido; la API free se duerme (~50 s).
+Mudar el trabajador a una VM exige copiar las imágenes con `docker save/load` (IDs fijados).
+
 ### Fahida — 21/11/2026: varios archivos a la vez en el chat
 Antes el chat guardaba un solo adjunto (el segundo pisaba al primero), a la IA le decía «Adjunté un PDF»
 y respondía «sube los dos documentos». Ahora, para cualquier cantidad y tipo de archivos:

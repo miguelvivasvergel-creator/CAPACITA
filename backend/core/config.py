@@ -1,7 +1,8 @@
+import json
 from pathlib import Path
-from typing import List, Literal
-from pydantic_settings import BaseSettings, SettingsConfigDict
-from pydantic import Field, SecretStr
+from typing import Annotated, List, Literal
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from pydantic import Field, SecretStr, field_validator
 
 
 class Settings(BaseSettings):
@@ -22,8 +23,8 @@ class Settings(BaseSettings):
     DOCS_URL: str = "/docs"
     REDOC_URL: str = "/redoc"
 
-    # CORS
-    ALLOWED_ORIGINS: List[str] = [
+    # CORS: lista JSON o separada por comas (ver _leer_origenes).
+    ALLOWED_ORIGINS: Annotated[List[str], NoDecode] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ]
@@ -66,6 +67,16 @@ class Settings(BaseSettings):
     # Algunos proveedores abiertos (Wikipedia) rechazan peticiones sin un contacto del responsable.
     CONECTORES_CONTACTO: str = Field(default="", max_length=120,
                                      pattern=r"^$|^https://[^\s()]{4,110}$|^[^\s@()]{1,60}@[^\s@()]{1,50}\.[A-Za-z]{2,}$")
+
+    @field_validator("ALLOWED_ORIGINS", mode="before")
+    @classmethod
+    def _leer_origenes(cls, valor):
+        # Antes solo se aceptaba JSON y «a,b» impedía arrancar la API. El navegador envía el origen sin
+        # barra final, así que «https://sitio.com/» nunca coincidía: se quita aquí.
+        if isinstance(valor, str):
+            texto = valor.strip()
+            valor = json.loads(texto) if texto.startswith("[") else texto.split(",")
+        return [str(origen).strip().rstrip("/") for origen in valor if str(origen).strip()]
 
     model_config = SettingsConfigDict(
         env_file=Path(__file__).resolve().parents[1] / ".env",

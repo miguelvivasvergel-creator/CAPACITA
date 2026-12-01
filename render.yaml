@@ -1,0 +1,86 @@
+# Despliegue híbrido gratuito de Capacita en Render (guía: docs/DESPLIEGUE.md).
+#   capacita-web : frontend compilado (sitio estático, gratis, no se duerme).
+#   capacita-api : FastAPI (plan free: se duerme tras 15 min sin uso y tarda ~50 s en despertar).
+# El trabajador (sandbox gVisor) y el bot de Telegram NO van aquí: siguen en el PC con WSL
+# (scripts/demo/iniciar-demo.ps1 -SoloTrabajador). Ambos hablan con el mismo Supabase.
+# Los valores con «sync: false» se piden al crear el Blueprint y nunca se guardan en Git.
+services:
+  - type: web
+    name: capacita-api
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    # Render termina HTTPS en su proxy: se confían sus cabeceras para conocer el esquema real.
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips "*"
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.9
+      - key: ENVIRONMENT
+        value: production
+      - key: DEBUG
+        value: "false"
+      - key: PUBLICATIONS_ENABLED
+        value: "true"
+      # URL del frontend publicado, p. ej. https://capacita-web.onrender.com (sin barra final).
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: FRONTEND_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        sync: false
+      - key: CONECTORES_CONTACTO
+        sync: false
+      # Telegram: la API solo lo usa para mostrar el enlace del bot; el bot corre en el trabajador.
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_BOT_USERNAME
+        sync: false
+      # Google: GOOGLE_TOKEN_KEY debe ser la MISMA del trabajador (cifra los tokens de cada persona).
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_TOKEN_KEY
+        sync: false
+      # https://<api>.onrender.com/api/google/callback, también registrada en Google Cloud.
+      - key: GOOGLE_REDIRECT_URI
+        sync: false
+
+  - type: web
+    name: capacita-web
+    runtime: static
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    # Rutas con «#»: no hace falta reescribir URLs hacia index.html.
+    headers:
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: X-Frame-Options
+        value: DENY
+      - path: /*
+        name: Referrer-Policy
+        value: strict-origin-when-cross-origin
+      - path: /assets/*
+        name: Cache-Control
+        value: public, max-age=31536000, immutable
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      # Se leen al COMPILAR: si cambian, hay que volver a desplegar el sitio.
+      - key: VITE_SUPABASE_URL
+        sync: false
+      - key: VITE_SUPABASE_ANON_KEY
+        sync: false
+      # https://capacita-api.onrender.com/api (con /api al final).
+      - key: VITE_API_URL
+        sync: false

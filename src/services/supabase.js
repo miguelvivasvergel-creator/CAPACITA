@@ -73,6 +73,9 @@ export async function registrarUsuario({ nombre, email, password }) {
       email: email.trim(),
       password: password,
       options: {
+        // El enlace del correo de confirmación vuelve al sitio donde se registró (local o publicado);
+        // sin esto Supabase usa su «Site URL», que puede seguir apuntando a localhost.
+        emailRedirectTo: window.location.origin,
         data: {
           nombre_completo: nombre.trim(),
           full_name: nombre.trim(),
