@@ -1,283 +1,151 @@
-import { useState, useEffect } from 'react';
-import {
-  mockComunidadItems,
-  mockCreadoresDestacados,
-  mockCapacidadesPopulares,
-} from '../mocks/community';
-import { getComunidad, getCreadores, getPopulares } from '../services/capacitaApi';
+import EncabezadoVista from '../components/common/EncabezadoVista';
+import Icono from '../components/common/Icono';
+import MiniCadena from '../components/common/MiniCadena';
+import { useEffect, useRef, useState } from 'react';
+import { listarCapacidades, clonarCapacidad } from '../services/capacidades';
+import DetalleCapacidad from '../components/capabilities/DetalleCapacidad';
+import { estadoHerramientas } from '../components/taller/solucionDirecta';
 
-const PAGINA = 4;
+const EMPTY = { items: [], next_cursor: null };
+const CATEGORIAS = { educacion: 'Educación', idiomas: 'Idiomas', salud: 'Salud', ciencia: 'Ciencia', lugares: 'Lugares',
+  economia: 'Economía', datos: 'Datos', cultura: 'Cultura', imagenes: 'Imágenes', deportes: 'Deportes', noticias: 'Noticias',
+  comida: 'Comida', comunicacion: 'Comunicación', texto: 'Texto', documentos: 'Documentos' };
+// Conectores revisados por el equipo (sello en config.connector) frente a lo que comparten las personas.
+const esOficial = (item) => Boolean(item.config?.connector);
+const ORIGENES = [['todo', 'Todo'], ['personas', 'Compartidas por personas'], ['oficiales', 'Oficiales de Capacita']];
+const COMO_FUNCIONA = [
+  ['comunidad', 'Alguien la comparte', 'Con licencia abierta y una versión probada'],
+  ['buscar', 'Tú la encuentras', 'Aquí o cuando el chat busca lo que necesitas'],
+  ['candado', 'La usas con tus datos', 'Lo que subes solo lo ves tú'],
+];
+const BUTTON = 'rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50';
 
-// Convierte una fecha ISO en "Hace X horas / días"
-function tiempoRelativo(fechaIso) {
-  const diff = (Date.now() - new Date(fechaIso).getTime()) / 1000;
-  if (diff < 3600) return `Hace ${Math.max(1, Math.floor(diff / 60))} min`;
-  if (diff < 86400) return `Hace ${Math.floor(diff / 3600)} horas`;
-  const dias = Math.floor(diff / 86400);
-  if (dias === 1) return 'Ayer';
-  return `Hace ${dias} días`;
-}
-
-export default function Comunidad({ _usuario }) {
-  const [filtro, setFiltro] = useState('todo');       // todo | capacidades | workflows
-  const [orden, setOrden] = useState('recientes');    // recientes | populares
-  const [mostrar, setMostrar] = useState(PAGINA);
-  const [toast, setToast] = useState('');
-
-  const [datos, setDatos] = useState({ items: [], creadores: [], populares: [], deEjemplo: false });
-  const [cargando, setCargando] = useState(true);
+export default function Comunidad({ _usuario, onCambiarSeccion, experiencia = 'desarrollador' }) {
+  const [query, setQuery] = useState('');
+  const [search, setSearch] = useState({ q: '', revision: 0 });
+  const [page, setPage] = useState(EMPTY);
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState('');
+  const [detail, setDetail] = useState(null);
+  const [cloning, setCloning] = useState(false);
+  const [cloneError, setCloneError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [origen, setOrigen] = useState('todo');
+  const request = useRef(null);
+  // Guiado: qué herramientas públicas tienen una versión que se puede ejecutar (las demás son
+  // solo una descripción). undefined mientras se consulta.
+  const [ejecutables, setEjecutables] = useState(undefined);
+  useEffect(() => {
+    if (experiencia !== 'guiado') return undefined;
+    let vivo = true;
+    estadoHerramientas().then((estados) => { if (vivo) setEjecutables(new Set(estados.keys())); }).catch(() => { if (vivo) setEjecutables(null); });
+    return () => { vivo = false; };
+  }, [experiencia]);
 
   useEffect(() => {
-    Promise.all([getComunidad(), getCreadores(), getPopulares()])
-      .then(([items, creadores, populares]) =>
-        setDatos({ items, creadores, populares, deEjemplo: false }))
-      .catch(() =>
-        setDatos({
-          items: mockComunidadItems,
-          creadores: mockCreadoresDestacados,
-          populares: mockCapacidadesPopulares,
-          deEjemplo: true,
-        }))
-      .finally(() => setCargando(false));
-  }, []);
+    const controller = new AbortController();
+    request.current = controller;
+    listarCapacidades('community', { q: search.q, signal: controller.signal })
+      .then((result) => { if (!controller.signal.aborted) setPage(result); })
+      .catch((cause) => { if (!controller.signal.aborted) setError(cause.message); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [search]);
 
+  function refresh(q = search.q) {
+    request.current?.abort();
+    setPage(EMPTY);
+    setLoading(true);
+    setLoadingMore(false);
+    setError('');
+    setSearch((previous) => ({ q, revision: previous.revision + 1 }));
+  }
 
+  async function loadMore() {
+    if (loading || loadingMore || !page.next_cursor) return;
+    const controller = request.current;
+    setLoadingMore(true);
+    setError('');
+    try {
+      const next = await listarCapacidades('community', { q: search.q, cursor: page.next_cursor, signal: controller.signal });
+      if (!controller.signal.aborted) setPage((previous) => {
+        const ids = new Set(previous.items.map((item) => item.id));
+        return { items: [...previous.items, ...next.items.filter((item) => !ids.has(item.id))], next_cursor: next.next_cursor };
+      });
+    } catch (cause) { if (!controller.signal.aborted) setError(cause.message); }
+    finally { if (!controller.signal.aborted) setLoadingMore(false); }
+  }
 
+  async function clone(item) {
+    if (cloning) return;
+    setCloning(true);
+    setCloneError('');
+    setNotice('');
+    try {
+      const saved = await clonarCapacidad(item.id);
+      setNotice(`“${saved.name}” guardada como borrador privado en Mis capacidades.`);
+      setDetail(null);
+    } catch (cause) { setCloneError(cause.message); }
+    finally { setCloning(false); }
+  }
 
-
-
-
-
-  // 1. Filtrar por tipo
-  let items = datos.items;
-  if (filtro === 'capacidades') items = items.filter((x) => x.tipo === 'capacidad');
-  if (filtro === 'workflows')   items = items.filter((x) => x.tipo === 'workflow');
-
-  // 2. Ordenar
-  items = [...items].sort((a, b) => {
-    if (orden === 'populares') return b.uses_count - a.uses_count;
-    return new Date(b.created_at) - new Date(a.created_at);
-  });
-
-  const visibles = items.slice(0, mostrar);
-  const hayMas = mostrar < items.length;
-
-  const handleClonar = (item) => {
-    setToast(`"${item.name}" clonado a tu cuenta ✓`);
-    setTimeout(() => setToast(''), 2500);
-  };
-
-  return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
-
-      {/* Pestañas-chip (Todo / Capacidades / Workflows / Más populares / Recientes) */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-2 shadow-soft inline-flex flex-wrap gap-1">
-        <PestañaChip activo={filtro === 'todo'}        onClick={() => { setFiltro('todo');        setMostrar(PAGINA); }}>Todo</PestañaChip>
-        <PestañaChip activo={filtro === 'capacidades'} onClick={() => { setFiltro('capacidades'); setMostrar(PAGINA); }}>Capacidades</PestañaChip>
-        <PestañaChip activo={filtro === 'workflows'}   onClick={() => { setFiltro('workflows');   setMostrar(PAGINA); }}>Workflows</PestañaChip>
-        <div className="w-px bg-slate-200 mx-1 my-1" />
-        <PestañaChip activo={orden === 'populares'}    onClick={() => setOrden('populares')}>Más populares</PestañaChip>
-        <PestañaChip activo={orden === 'recientes'}    onClick={() => setOrden('recientes')}>Recientes</PestañaChip>
+  // Guiado: lo útil es usarla. Clonar copia solo la descripción (sin código probado) y deja una
+  // herramienta «sin terminar», así que esa acción queda para el modo desarrollador.
+  const guiado = experiencia === 'guiado';
+  // Sin versión ejecutable no hay nada que usar: el chat recibe el pedido escrito para crear una
+  // así (sin saber todavía, se intenta abrir y el chat avisa si no está lista).
+  const ejecutable = (item) => !ejecutables || ejecutables.has(item.id);
+  const usar = (item) => onCambiarSeccion?.(!guiado ? `ejecutar/capability/${item.id}`
+    : ejecutable(item) ? `inicio/herramienta/${item.id}`
+      : `inicio/usar/${encodeURIComponent(`Quiero una herramienta como «${item.name}» de la comunidad: ${item.description || ''}`.slice(0, 1500))}`);
+  return <div className="vista-contenedor vista-secundaria">
+    <EncabezadoVista icono="comunidad" etiqueta="Descubre posibilidades" titulo="Comunidad" descripcion={guiado
+      ? 'Herramientas que otras personas compartieron. Úsalas en el chat con tus datos: lo que subas solo lo ves tú.'
+      : 'Explora capacidades públicas y guarda una copia privada para trabajar con ella. La ejecución depende de una versión habilitada.'}/>
+    {guiado && <section className="comunidad-como" aria-label="Cómo funciona la comunidad">
+      <ol className="compartir-recorrido">{COMO_FUNCIONA.map(([icono, titulo, ayuda]) => <li key={titulo} className="is-activo">
+        <span className="compartir-nodo"><Icono nombre={icono} className="h-3.5 w-3.5" /></span><strong>{titulo}</strong><span>{ayuda}</span>
+      </li>)}</ol>
+      <p className="comunidad-como-pie">¿Quieres compartir una tuya? En <button type="button" onClick={() => onCambiarSeccion?.('capacidades')}>Mi biblioteca</button> toca «Compartir con la comunidad» en cualquier herramienta probada.</p>
+    </section>}
+    <form onSubmit={(event) => { event.preventDefault(); refresh(query.trim()); }} className="mt-6 rounded-2xl border border-slate-200 bg-white p-5">
+      <label htmlFor="comunidad-buscar" className="text-sm font-semibold text-slate-800">Buscar capacidades públicas</label>
+      <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+        <input id="comunidad-buscar" value={query} maxLength={200} onChange={(event) => setQuery(event.target.value)} className="min-w-0 flex-1 rounded-xl border border-slate-300 px-3 py-2" placeholder="Nombre o descripción" />
+        <button type="submit" className={BUTTON}>Buscar en comunidad</button>
       </div>
-
-      {/* Toast */}
-      {toast && (
-        <div className="mt-4 inline-block bg-green-50 border border-green-200 text-green-700 text-xs font-semibold font-body px-3 py-2 rounded-full">
-          {toast}
+    </form>
+    {notice && <p role="status" className="mt-4 rounded-xl bg-emerald-50 p-4 text-sm text-emerald-800">{notice}</p>}
+    {cloneError && !detail && <p role="alert" className="mt-4 text-sm text-red-700">{cloneError}</p>}
+    {error && <div role="alert" className="mt-4 rounded-xl border border-red-200 bg-white p-4"><p className="text-sm text-red-700">No se pudo cargar la comunidad: {error}</p><button type="button" onClick={() => refresh()} className={`${BUTTON} mt-3`}>Reintentar</button></div>}
+    {loading && <p role="status" className="mt-6 text-sm text-slate-600">Cargando comunidad…</p>}
+    {!loading && !error && !page.items.length && <p className="mt-6 rounded-xl border border-dashed border-slate-300 p-8 text-center text-slate-600">No hay capacidades públicas para esta búsqueda.</p>}
+    {!loading && !!page.items.length && <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+      {guiado && <div className="biblioteca-filtros" role="group" aria-label="Filtrar por origen">{ORIGENES.map(([valor, texto]) =>
+        <button key={valor} type="button" aria-pressed={origen === valor} onClick={() => setOrigen(valor)}>{texto}</button>)}</div>}
+      <p className="text-sm text-slate-500">{page.items.length}{page.next_cursor ? '+' : ''} {guiado ? 'herramientas cargadas' : 'capacidades cargadas'}</p>
+    </div>}
+    <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      {page.items.filter((item) => origen === 'todo' || (origen === 'oficiales') === esOficial(item)).map((item) => <article key={item.id} className="flex min-w-0 flex-col rounded-2xl border border-slate-200 bg-white p-5 shadow-soft">
+        {guiado ? <div className="flex items-center justify-between gap-2">
+          <span className="comunidad-icono"><MiniCadena pasos={1} /></span>
+          <span className={`comunidad-origen ${esOficial(item) ? 'is-oficial' : ''}`}>{esOficial(item) ? `Oficial · ${item.config.connector.provider || 'Capacita'}` : 'De la comunidad'}</span>
+        </div> : <p className="text-xs text-slate-500">Capacidad pública · {item.category}</p>}
+        {guiado && <p className="mt-3 text-xs font-semibold uppercase tracking-wide text-slate-500">{CATEGORIAS[item.category] || item.category}</p>}
+        <h2 className="mt-2 break-words text-lg font-bold text-slate-900">{item.name}</h2>
+        <p className="mt-2 break-words text-sm text-slate-600">{item.description}</p>
+        {!guiado && <p className="mt-3 text-xs text-slate-500">{item.input_type} → {item.output_type}</p>}
+        {item.owner_username && !(guiado && esOficial(item)) && <button type="button" onClick={() => onCambiarSeccion?.(`perfil/${encodeURIComponent(item.owner_username)}`)} className="mt-3 self-start break-all text-sm font-semibold text-blue-700 underline">@{item.owner_username}</button>}
+        <div className="mt-auto flex flex-wrap gap-3 pt-5">
+          {guiado && <button type="button" onClick={() => usar(item)} className="rounded-xl bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800" aria-label={ejecutable(item) ? `Usar ${item.name} en el chat` : `Pedir una herramienta como ${item.name} en el chat`}>{ejecutable(item) ? 'Usar en el chat' : 'Pedir una así en el chat'}</button>}
+          {guiado && !ejecutable(item) && <p className="basis-full text-xs text-slate-500">Su autor compartió la idea, pero no una versión probada para usar.</p>}
+          <button type="button" onClick={() => { setDetail(item); setCloneError(''); }} className={BUTTON}>{guiado ? 'Ver detalles' : `Ver ${item.name}`}</button>
+          {!guiado && <button type="button" disabled={cloning} onClick={() => clone(item)} className={BUTTON}>{cloning ? 'Guardando copia…' : `Clonar ${item.name}`}</button>}
         </div>
-      )}
-
-
-            {datos.deEjemplo && !cargando && (
-        <p className="mt-4 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-3 py-2 inline-block font-body">
-          No se pudo conectar con la API. Mostrando datos de ejemplo.
-        </p>
-      )}
-
-
-
-
-      {/* Layout 2 columnas */}
-      <div className="mt-6 grid grid-cols-1 lg:grid-cols-3 gap-6">
-
-        {/* Grid de tarjetas */}
-        <div className="lg:col-span-2">
-          {visibles.length === 0 ? (
-            <div className="bg-white border border-dashed border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-500 font-body">
-              No hay publicaciones con ese filtro.
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {visibles.map((item) => (
-                <TarjetaComunidad
-                  key={item.id}
-                  item={item}
-                  onClonar={() => handleClonar(item)}
-                />
-              ))}
-            </div>
-          )}
-
-          {hayMas && (
-            <div className="mt-6 text-center">
-              <button
-                onClick={() => setMostrar(mostrar + PAGINA)}
-                className="inline-flex items-center gap-2 px-6 py-2.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-sm font-semibold rounded-full cursor-pointer transition-colors font-body shadow-soft"
-              >
-                <span>🔄</span>
-                <span>Cargar más</span>
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Columna derecha */}
-        <aside className="space-y-4">
-          <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-soft">
-            <h3 className="text-sm font-extrabold text-slate-900 tracking-tight font-sans mb-4">
-              Creadores destacados
-            </h3>
-            <ul className="space-y-3">
-              {mockCreadoresDestacados.map((c) => (
-                <li key={c.username} className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-full bg-blue-600 text-white text-xs font-bold flex items-center justify-center font-body shrink-0">
-                    {c.nombre.split(' ').map((n) => n[0]).slice(0, 2).join('')}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1">
-                      <p className="text-sm font-semibold text-slate-800 truncate font-sans">
-                        {c.nombre}
-                      </p>
-                      <CheckVerificado />
-                    </div>
-                    <p className="text-xs text-slate-500 truncate font-body">
-                      {c.usos} usos
-                    </p>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </div>
-
-          <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-soft">
-            <h3 className="text-sm font-extrabold text-slate-900 tracking-tight font-sans mb-4">
-              Capacidades más populares
-            </h3>
-            <ol className="space-y-2.5 font-body">
-              {mockCapacidadesPopulares.map((c, idx) => (
-                <li key={c.id} className="flex items-center justify-between text-sm">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span className="text-xs text-slate-400 font-semibold w-4">{idx + 1}</span>
-                    <span className="text-slate-700 truncate">{c.name}</span>
-                  </div>
-                  <span className="text-xs text-slate-500 shrink-0 font-semibold">
-                    {c.uses_count}
-                  </span>
-                </li>
-              ))}
-            </ol>
-          </div>
-        </aside>
-      </div>
+      </article>)}
     </div>
-  );
-}
-
-/* ---------- Subcomponentes ---------- */
-
-function PestañaChip({ activo, onClick, children }) {
-  return (
-    <button
-      onClick={onClick}
-      className={`px-4 py-1.5 text-xs font-semibold rounded-full cursor-pointer transition-colors font-body ${
-        activo
-          ? 'bg-blue-600 text-white shadow-sm'
-          : 'text-slate-600 hover:bg-slate-50'
-      }`}
-    >
-      {children}
-    </button>
-  );
-}
-
-function CheckVerificado() {
-  return (
-    <svg className="w-3.5 h-3.5 text-blue-500 shrink-0" fill="currentColor" viewBox="0 0 20 20">
-      <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
-    </svg>
-  );
-}
-
-function TarjetaComunidad({ item, onClonar }) {
-  const esCapacidad = item.tipo === 'capacidad';
-  const tipos = esCapacidad
-    ? [item.input_type, item.output_type]
-    : item.pasos;
-
-  return (
-    <article className="pillar-card bg-white border border-slate-200 rounded-2xl p-5 shadow-soft flex flex-col">
-      {/* Etiqueta + tiempo */}
-      <div className="flex items-center justify-between mb-3">
-        <span className={`inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full font-body ${
-          esCapacidad
-            ? 'bg-blue-50 text-blue-700 border border-blue-100'
-            : 'bg-purple-50 text-purple-700 border border-purple-100'
-        }`}>
-          {esCapacidad ? '⚡' : '🔀'} {esCapacidad ? 'Capacidad' : 'Workflow'}
-        </span>
-        <span className="text-xs text-slate-400 font-body">
-          {tiempoRelativo(item.created_at)}
-        </span>
-      </div>
-
-      {/* Nombre */}
-      <h3 className="text-base font-extrabold text-slate-900 tracking-tight font-sans">
-        {item.name}
-      </h3>
-      <p className="mt-1.5 text-xs text-slate-500 font-body line-clamp-2">
-        {item.description}
-      </p>
-
-      {/* Chips con flechas */}
-      <div className="mt-3 flex flex-wrap items-center gap-1.5">
-        {tipos.map((t, idx) => (
-          <span key={idx} className="flex items-center gap-1.5">
-            <span className="px-2.5 py-1 bg-slate-100 border border-slate-200 rounded-full text-[11px] font-semibold text-slate-700 font-body">
-              {t}
-            </span>
-            {idx < tipos.length - 1 && (
-              <span className="text-slate-400 text-xs">→</span>
-            )}
-          </span>
-        ))}
-      </div>
-
-      {/* Pie: autor + usos + botón */}
-      <div className="mt-auto pt-4 flex items-center justify-between">
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="w-7 h-7 rounded-full bg-blue-600 text-white text-[10px] font-bold flex items-center justify-center font-body shrink-0">
-            {item.owner_name.split(' ').map((n) => n[0]).slice(0, 2).join('')}
-          </div>
-          <div className="flex items-center gap-1 min-w-0">
-            <span className="text-xs font-semibold text-slate-800 truncate font-body">
-              {item.owner_name}
-            </span>
-            <CheckVerificado />
-          </div>
-          <span className="text-xs text-slate-400 font-body shrink-0">
-            ▶ {item.uses_count}
-          </span>
-        </div>
-        <button
-          onClick={onClonar}
-          className="boton-primario inline-flex items-center gap-1.5 px-3 py-1.5 text-white text-xs font-semibold rounded-full cursor-pointer font-body shrink-0"
-        >
-          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-          </svg>
-          <span>Clonar y usar</span>
-        </button>
-      </div>
-    </article>
-  );
+    {!loading && page.next_cursor && <button type="button" disabled={loadingMore} onClick={loadMore} className={`${BUTTON} mt-5`}>{loadingMore ? 'Cargando más…' : 'Cargar más capacidades públicas'}</button>}
+    {detail && <DetalleCapacidad capacidad={detail} experiencia={experiencia} esDuenio={detail.owner_id === _usuario?.id} onCerrar={() => setDetail(null)} onClonar={guiado ? undefined : () => clone(detail)} onUsar={() => usar(detail)} clonando={cloning} accionError={cloneError} />}
+  </div>;
 }

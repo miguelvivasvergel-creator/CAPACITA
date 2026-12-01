@@ -22,10 +22,25 @@ __pycache__/
 .venv/
 venv/
 ENV/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Archivos locales de agentes y resultados de navegador
+.claude/
+.playwright-cli/
+output/
+test-results/
+
+# Compilación de .NET
+**/bin/
+**/obj/
 
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
+!.vscode/settings.json
 .idea
 .DS_Store
 *.suo

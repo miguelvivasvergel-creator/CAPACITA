@@ -1,17 +1,24 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import NetworkCanvas from './components/NetworkCanvas';
-import HeroSection from './components/HeroSection';
-import AuthCard from './components/AuthCard';
-import Toast from './components/Toast';
+import NetworkCanvas from './components/landing/NetworkCanvas';
+import HeroSection from './components/landing/HeroSection';
+import AuthCard from './components/auth/AuthCard';
+import Toast from './components/common/Toast';
 import AppLayout from './components/layout/AppLayout';
 import Inicio from './pages/Inicio';
+import InicioGuiado from './pages/InicioGuiado';
+import SolucionesGuiadas from './pages/SolucionesGuiadas';
+import ResultadosGuiados from './pages/ResultadosGuiados';
+import BibliotecaGuiada from './pages/BibliotecaGuiada';
+import { leerExperiencia, guardarExperiencia } from './utils/experiencia';
 import Capacidades from './pages/Capacidades/Capacidades';
 import Workflows from './pages/Workflows';
+import Historial from './pages/Historial';
 import Comunidad from './pages/Comunidad';
 import Configuracion from './pages/Configuracion';
 import Perfil from './pages/Perfil';
-import Ejecutar from './pages/Ejecutar';
+import TrabajoCapacidad from './pages/TrabajoCapacidad';
 import Buscar from './pages/Buscar';
+import { limpiarObjetivosPlan } from './utils/plannerDraft';
 import {
   supabase,
   registrarUsuario,
@@ -25,6 +32,7 @@ const SECCIONES_VALIDAS = [
   'inicio',
   'capacidades',
   'workflows',
+  'historial',
   'comunidad',
   'configuracion',
   'perfil',
@@ -34,6 +42,7 @@ const SECCIONES_VALIDAS = [
 
 // La sección es la primera parte del hash: '#perfil/fahida' → 'perfil', '#ejecutar/workflow/wf-001' → 'ejecutar'
 const esSeccionValida = (hash) => SECCIONES_VALIDAS.includes(hash.split('/')[0]);
+const decodificarParametro = (value = '') => { try { return decodeURIComponent(value); } catch { return ''; } };
 
 export default function App() {
   const [modo, setModo] = useState(() =>
@@ -42,12 +51,26 @@ export default function App() {
   const [toastMsg, setToastMsg] = useState('');
   const [toastVisible, setToastVisible] = useState(false);
   const [usuarioActual, setUsuarioActual] = useState(null);
+  const [experienciaElegida, setExperienciaElegida] = useState(null);
+  const experiencia = experienciaElegida && experienciaElegida.userId === usuarioActual?.id ? experienciaElegida.value : leerExperiencia(usuarioActual?.id);
   const [cargandoSesion, setCargandoSesion] = useState(true);
-  
+  // Chat guiado: sigue montado (oculto) al visitar otras secciones para no perder la
+  // conversación ni cortar una herramienta a medio crear. Solo se reinicia al abrir algo
+  // concreto (herramienta, solución, pedido) o al cambiar de cuenta.
+  const [chatGuiado, setChatGuiado] = useState({ clave: null, abrir: [], usuario: null, vista: null, abiertos: 0 });
+
   const initialHash = window.location.hash.replace('#', '');
   const [vista, setVista] = useState(
     esSeccionValida(initialHash) ? initialHash : 'auth'
   );
+
+  useEffect(() => {
+    const titles = { inicio: 'Inicio', capacidades: experiencia === 'guiado' ? 'Mi biblioteca' : 'Capacidades', workflows: experiencia === 'guiado' ? 'Mi biblioteca' : 'Workflows', historial: experiencia === 'guiado' ? 'Mis resultados' : 'Mis ejecuciones',
+      comunidad: 'Comunidad', configuracion: 'Configuración', perfil: 'Perfil',
+      ejecutar: 'Capacidad', buscar: 'Buscar' };
+    const title = titles[vista.split('/')[0]];
+    if (usuarioActual && title) document.title = `${title} — Capacita`;
+  }, [vista, usuarioActual, experiencia]);
 
   const toastTimeoutRef = useRef(null);
 
@@ -90,6 +113,7 @@ export default function App() {
 
   const handleCerrarSesion = async () => {
     await cerrarSesion();
+    limpiarObjetivosPlan();
     setUsuarioActual(null);
     setVista('auth');
     setModo('login');
@@ -123,6 +147,7 @@ export default function App() {
     obtenerUsuarioActual()
       .then((user) => {
         if (user) {
+          limpiarObjetivosPlan(user.id);
           setUsuarioActual(user);
           const hash = window.location.hash.replace('#', '');
           if (esSeccionValida(hash)) {
@@ -132,6 +157,7 @@ export default function App() {
             window.history.replaceState({ vista: 'inicio' }, '', '#inicio');
           }
         } else {
+          limpiarObjetivosPlan();
           const hash = window.location.hash.replace('#', '');
           if (esSeccionValida(hash)) {
             setVista('auth');
@@ -146,12 +172,14 @@ export default function App() {
     // 3. Suscripción en tiempo real a cambios de sesión (Google OAuth, refresh de token, logout)
     const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
       if (event === 'SIGNED_IN' && session?.user) {
+        limpiarObjetivosPlan(session.user.id);
         const user = await obtenerUsuarioActual();
         if (user) {
           setUsuarioActual(user);
           setVista((prev) => (esSeccionValida(prev) ? prev : 'inicio'));
         }
       } else if (event === 'SIGNED_OUT') {
+        limpiarObjetivosPlan();
         setUsuarioActual(null);
         setVista('auth');
       }
@@ -229,6 +257,17 @@ export default function App() {
   if (usuarioActual && esSeccionValida(vista)) {
     // '#perfil/fahida' → seccion = 'perfil', parametros = ['fahida']
     const [seccion, ...parametros] = vista.split('/');
+    // Estado derivado de la navegación (se ajusta durante el render, patrón admitido por React).
+    let chat = chatGuiado;
+    // Otra cuenta o fuera del modo guiado: el chat anterior no se retoma.
+    if (chat.usuario !== usuarioActual.id || (experiencia !== 'guiado' && chat.clave)) chat = { ...chat, clave: null, abrir: [], usuario: usuarioActual.id };
+    if (vista !== chat.vista) {
+      // Cada navegación a «inicio/…» con algo que abrir crea un chat nuevo (aunque sea la misma
+      // herramienta otra vez); volver a «inicio» a secas retoma la conversación que había.
+      const nuevo = experiencia === 'guiado' && seccion === 'inicio' && (parametros.length > 0 || !chat.clave);
+      chat = { ...chat, vista, ...(nuevo ? { abiertos: chat.abiertos + 1, clave: `${usuarioActual.id}:guiado:${chat.abiertos + 1}`, abrir: parametros } : {}) };
+    }
+    if (chat !== chatGuiado) setChatGuiado(chat);
 
     return (
       <AppLayout
@@ -236,32 +275,63 @@ export default function App() {
         seccionActiva={seccion}
         onCambiarSeccion={handleCambiarSeccion}
         onCerrarSesion={handleCerrarSesion}
+        experiencia={experiencia}
+        onCambiarExperiencia={(value) => {
+          if (value === experiencia) return;
+          if (document.querySelector('[data-task-busy="true"]')) { mostrarToast('Espera a que termine la operación antes de cambiar de modo.'); return; }
+          const event = new Event('beforeunload', {cancelable:true});
+          if (!window.dispatchEvent(event) && !window.confirm('Hay trabajo en esta pantalla que podrías perder al cambiar de modo. ¿Quieres continuar?')) return;
+          guardarExperiencia(usuarioActual.id,value);
+          setExperienciaElegida({userId:usuarioActual.id,value});
+        }}
       >
-        {seccion === 'inicio' && (
-          <Inicio usuario={usuarioActual} onCambiarSeccion={handleCambiarSeccion} />
+        {experiencia === 'guiado' && chat.clave && <div style={{ display: seccion === 'inicio' ? 'contents' : 'none' }}>
+          <InicioGuiado key={chat.clave} abrir={chat.abrir} usuario={usuarioActual} onCambiarSeccion={handleCambiarSeccion}/>
+        </div>}
+        {seccion === 'inicio' && experiencia !== 'guiado' && (
+          <Inicio key={`${usuarioActual.id}:${parametros[0] || 'inicio'}`} initialMode={parametros[0]} usuario={usuarioActual} onCambiarSeccion={handleCambiarSeccion} />
         )}
-        {seccion === 'capacidades' && <Capacidades />}
-        {seccion === 'workflows' && <Workflows _usuario={usuarioActual} />}
-        {seccion === 'comunidad' && <Comunidad _usuario={usuarioActual} />}
+        {/* Modo guiado: herramientas y soluciones viven juntas en «Mi biblioteca»; el detalle de una
+            solución guardada (#workflows/<id>) sigue abriendo su propia vista. */}
+        {seccion === 'capacidades' && (experiencia === 'guiado' ? <BibliotecaGuiada key={usuarioActual.id} onCambiarSeccion={handleCambiarSeccion}/> : <Capacidades onAbrirCapacidad={(capacidad) => handleCambiarSeccion(`ejecutar/capability/${capacidad.id}`)} />)}
+        {seccion === 'workflows' && (experiencia === 'guiado'
+          ? (parametros[0] ? <SolucionesGuiadas key={`${usuarioActual.id}:${vista}`} workflowId={parametros[0]} onCambiarSeccion={handleCambiarSeccion}/> : <BibliotecaGuiada key={`${usuarioActual.id}:combinadas`} filtroInicial="combinadas" onCambiarSeccion={handleCambiarSeccion}/>)
+          : <Workflows key={`${usuarioActual.id}:${vista}`} workflowId={parametros[0]} _usuario={usuarioActual} />)}
+        {seccion === 'historial' && (experiencia === 'guiado' ? <ResultadosGuiados key={`${usuarioActual.id}:${vista}`} runId={parametros[0]} onCambiarSeccion={handleCambiarSeccion}/> : <Historial key={`${usuarioActual.id}:${vista}`} runId={parametros[0]} onCambiarSeccion={handleCambiarSeccion} />)}
+        {seccion === 'comunidad' && <Comunidad key={usuarioActual.id} experiencia={experiencia} _usuario={usuarioActual} onCambiarSeccion={handleCambiarSeccion} />}
         {seccion === 'configuracion' && (
-          <Configuracion usuario={usuarioActual} onCerrarSesion={handleCerrarSesion} />
+          <Configuracion key={usuarioActual?.id} usuario={usuarioActual} onCerrarSesion={handleCerrarSesion} />
         )}
         {seccion === 'perfil' && (
           <Perfil
             key={parametros[0]}
             usuario={usuarioActual}
-            username={parametros[0] || usuarioActual.username}
+            experiencia={experiencia}
+            username={decodificarParametro(parametros[0]) || usuarioActual.username}
             onCambiarSeccion={handleCambiarSeccion}
             onConfigurar={() => handleCambiarSeccion('configuracion')}
+            onPerfilActualizado={(perfil) => setUsuarioActual((previous) => previous?.id === perfil.id
+              ? { ...previous, name: perfil.display_name, avatar_url: perfil.avatar_url }
+              : previous)}
           />
         )}
         {seccion === 'ejecutar' && (
-          <Ejecutar key={vista} tipo={parametros[0]} id={parametros[1]} />
+          parametros[0] === 'workflow'
+            ? experiencia === 'guiado' ? <SolucionesGuiadas key={`${usuarioActual.id}:${vista}`} workflowId={parametros[1]} onCambiarSeccion={handleCambiarSeccion}/> : <Workflows key={`${usuarioActual.id}:${vista}`} workflowId={parametros[1]} _usuario={usuarioActual} />
+            : <TrabajoCapacidad key={`${usuarioActual.id}:${experiencia}:${vista}`} id={parametros[1]} usuario={usuarioActual} experiencia={experiencia} onCambiarSeccion={handleCambiarSeccion} />
         )}
         {seccion === 'buscar' && (
           <Buscar
             key={vista}
-            texto={decodeURIComponent(parametros[0] || '')}
+            texto={decodificarParametro(parametros[0])}
+            capacidadId={parametros[1]}
+            metodo={parametros[2]}
+            alcance={parametros[3]}
+            categoria={decodificarParametro(parametros[4])}
+            autor={decodificarParametro(parametros[5])}
+            tipoDato={parametros[6] || ''}
+            experiencia={experiencia}
+            usuario={usuarioActual}
             onCambiarSeccion={handleCambiarSeccion}
           />
         )}

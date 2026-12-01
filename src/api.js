@@ -15,10 +15,11 @@ const API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000/api';
  *   api('/runs', { method: 'POST', body: { workflow_id, text } })
  *   api('/users/me/avatar', { method: 'POST', body: formData })
  */
-export async function api(ruta, { method = 'GET', body } = {}) {
+export async function api(ruta, { method = 'GET', body, signal, idempotencyKey } = {}) {
   const { data: { session } } = await supabase.auth.getSession();
 
   const headers = {};
+  if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
   if (session?.access_token) {
     headers.Authorization = `Bearer ${session.access_token}`;
   }
@@ -32,6 +33,7 @@ export async function api(ruta, { method = 'GET', body } = {}) {
   const respuesta = await fetch(`${API_URL}${ruta}`, {
     method,
     headers,
+    signal,
     body: body ? (esArchivo ? body : JSON.stringify(body)) : undefined,
   });
 
@@ -43,7 +45,17 @@ export async function api(ruta, { method = 'GET', body } = {}) {
   const json = await respuesta.json().catch(() => ({}));
 
   if (!respuesta.ok) {
-    throw new Error(json.detail || 'No se pudo conectar con el servidor.');
+    const mensaje = typeof json.detail === 'string'
+      ? json.detail
+      : Array.isArray(json.detail)
+        ? json.detail.map((error) => error.msg).join('. ')
+        : 'No se pudo conectar con el servidor.';
+    const error = new Error(mensaje);
+    error.status = respuesta.status;
+    // Segundos que pide esperar un 429: separa un turno corto del tope por hora.
+    const reintento = Number(respuesta.headers.get('Retry-After'));
+    if (Number.isFinite(reintento) && reintento > 0) error.retryAfter = reintento;
+    throw error;
   }
 
   return json.data;
